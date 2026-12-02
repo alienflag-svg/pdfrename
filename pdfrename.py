@@ -5,20 +5,65 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 
+import pytesseract
+from pdf2image import convert_from_path
+
+# Если Tesseract не в PATH — укажите явно:
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+# Если Poppler не в PATH — укажите путь к его bin:
+POPPLER_PATH = r"C:\poppler\Library\bin"  # замените на ваш путь
+
 import pymupdf as fitz  # PyMuPDF; старый import fitz вызывает FutureWarning
 
 
+# def extract_text(pdf_path):
+#     """Извлекает весь текст из PDF. Возвращает строку или None, если текстового слоя нет."""
+#     try:
+#         doc = fitz.open(pdf_path)
+#     except Exception:
+#         return None
+#     try:
+#         parts = [page.get_text("text") for page in doc]
+#     finally:
+#         doc.close()
+#     text = "\n".join(parts)
+#     return text if text.strip() else None
+
 def extract_text(pdf_path):
-    """Извлекает весь текст из PDF. Возвращает строку или None, если текстового слоя нет."""
+    """Пытается извлечь текстовый слой; если его нет — делает OCR через Tesseract."""
+    # 1) Пробуем текстовый слой
     try:
         doc = fitz.open(pdf_path)
+        parts = [page.get_text("text") for page in doc]
+        doc.close()
+        text = "\n".join(parts)
+        if text.strip():
+            return text
+    except Exception:
+        pass
+
+    # 2) Текстового слоя нет — рендерим страницы и распознаём
+    try:
+        pages = convert_from_path(
+            pdf_path,
+            dpi=300,
+            poppler_path=POPPLER_PATH if POPPLER_PATH else None,
+        )
     except Exception:
         return None
-    try:
-        parts = [page.get_text("text") for page in doc]
-    finally:
-        doc.close()
-    text = "\n".join(parts)
+
+    ocr_parts = []
+    for img in pages:
+        try:
+            page_text = pytesseract.image_to_string(img, lang="rus+eng")
+        except pytesseract.TesseractNotFoundError:
+            return None
+        except Exception:
+            page_text = ""
+        ocr_parts.append(page_text)
+
+    text = "\n".join(ocr_parts)
     return text if text.strip() else None
 
 
