@@ -18,12 +18,18 @@ Requirements
 - Optional: Nuitka for building a standalone .exe
 
 Install
-  pip install pymupdf pytesseract pdf2image pillow
+```
+pip install pymupdf pytesseract pdf2image pillow
+```
 
 Rules file example (TAB between fields)
+```
   Invoice\s*#\s*(\d+)    Invoice_{0}      Invoices
   Contract\s*#\s*(\d+) Contract_{0}   Contracts
   acc\.\s+0000(\d{3}) Account_{0}       @
+```
 
 Run
+```
   python pdfrename.py
+```
