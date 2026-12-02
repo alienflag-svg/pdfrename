@@ -12,6 +12,10 @@ Features
 - Safe Stop button
 - Optional debug log.txt (file name + extracted text, overwritten per run)
 
+Known issues 
+- Paths to Tesseract OCR and Poppler binaries are hardcoded, as otherwise 
+there were problems locating them. Please update these paths to match your own setup (lines 14-15) 
+
 Requirements
 - Python 3.14+ with: pymupdf, pytesseract, pdf2image, pillow
 - Tesseract OCR and Poppler (only needed for scanned PDFs)
