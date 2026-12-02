@@ -1,0 +1,3 @@
+- [ ] Help and Go to Github buttons
+- [ ] Placeholder for AI model API renaming
+- [ ] File with AI prefferences
