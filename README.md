@@ -13,7 +13,7 @@ Features
 - Optional debug log.txt (file name + extracted text, overwritten per run)
 
 Requirements
-- Python 3.9+ with: pymupdf, pytesseract, pdf2image, pillow
+- Python 3.14+ with: pymupdf, pytesseract, pdf2image, pillow
 - Tesseract OCR and Poppler (only needed for scanned PDFs)
 - Optional: Nuitka for building a standalone .exe
 
