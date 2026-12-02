@@ -9,10 +9,10 @@ import pytesseract
 from pdf2image import convert_from_path
 
 # Если Tesseract не в PATH — укажите явно:
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+#pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 # Если Poppler не в PATH — укажите путь к его bin:
-POPPLER_PATH = r"C:\poppler\Library\bin"  # замените на ваш путь
+#POPPLER_PATH = r"C:\poppler\Library\bin"  # замените на ваш путь
 
 import pymupdf as fitz  # PyMuPDF; старый import fitz вызывает FutureWarning
 
