@@ -5,8 +5,65 @@ import shutil
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
-
 import pymupdf as fitz  # PyMuPDF
+
+try:
+    from openai import OpenAI
+    OPENAI_AVAILABLE = True
+except ImportError:
+    OPENAI_AVAILABLE = False
+
+
+def load_ai_config(path, log):
+    """Читает prompts.txt. Возвращает dict или None при ошибке."""
+    cfg = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                cfg[key.strip()] = val.strip()
+    except OSError as e:
+        log(f"[AI] Couldn't read prompts.txt: {e}\n")
+        return None
+
+    required = ("server", "api_key", "model", "prompt")
+    missing = [k for k in required if not cfg.get(k)]
+    if missing:
+        log(f"[AI] In prompts.txt fields missing: {', '.join(missing)}\n")
+        return None
+    return cfg
+
+
+def ai_generate_name(text, cfg, log):
+    """Отправляет текст в модель, возвращает имя файла (без расширения) или None."""
+    if not OPENAI_AVAILABLE:
+        log("[AI] Lib openai not installed (pip install openai)\n")
+        return None
+
+    try:
+        client = OpenAI(base_url=cfg["server"], api_key=cfg["api_key"])
+        response = client.chat.completions.create(
+            model=cfg["model"],
+            messages=[
+                {"role": "system", "content": cfg["prompt"]},
+                {"role": "user", "content": text[:12000]},  # ограничение на длину
+            ],
+            temperature=0.2,
+        )
+        raw = response.choices[0].message.content or ""
+        name = raw.strip().strip('"').strip("'").strip()
+        # Убираем возможное расширение, если модель его добавила
+        if name.lower().endswith(".pdf"):
+            name = name[:-4]
+        return name if name else None
+    except Exception as e:
+        log(f"[ИИ] Ошибка запроса: {e}\n")
+        return None
+
+
 
 try:
     import pytesseract
@@ -123,7 +180,8 @@ def load_rules(path, log):
 
 def process_folder(folder, search_pattern, name_template,
                    do_rename, do_move, dest_folder, log,
-                   use_rules=False, rules_path=None,stop_event=None,debug_log=None):
+                   use_rules=False, rules_path=None,stop_event=None,debug_log=None, use_ai=False, ai_cfg=None):
+    
     def stopped():
         return stop_event is not None and stop_event.is_set()
     
@@ -142,6 +200,7 @@ def process_folder(folder, search_pattern, name_template,
         rules = [(regex, name_template, "")]
 
     files = [f for f in os.listdir(folder) if f.lower().endswith(".pdf")]
+
     if not files:
         log("No PDF files in folder.\n")
         return
@@ -180,41 +239,47 @@ def process_folder(folder, search_pattern, name_template,
             log(f"[SKIP] {filename} — no text received (no text layer and no OCR available)\n")
             continue
 
+        # === Ветка ИИ ===
+        if use_ai:
+            ai_name = ai_generate_name(text, ai_cfg, log)
+            if not ai_name:
+                log(f"[ПРОПУСК] {filename} — AI didn't return any name\n")
+                continue
+            new_name = safe_filename(ai_name) + ext
+        else:
         # Ищем первое подходящее правило (в обычном режиме — единственное)
-        matched = None
-        for regex, name_tpl, subfolder in rules:
-            m = regex.search(text)
-            if m:
-                matched = (m, name_tpl, subfolder)
-                break
-        if not matched:
-            log(f"[SKIP] {filename} — no rule matches\n")
-            continue
-
-        match, name_tpl, subfolder = matched
-
+            matched = None
+            for regex, name_tpl, subfolder in rules:
+                m = regex.search(text)
+                if m:
+                    matched = (m, name_tpl, subfolder)
+                    break
+            if not matched:
+                log(f"[SKIP] {filename} — no rule matches\n")
+                continue
+            match, name_tpl, subfolder = matched
+            # Имя
+            if do_rename:
+                groups = match.groups()
+                try:
+                    new_base = name_tpl.format(*groups, name=base)
+                except (IndexError, KeyError) as e:
+                    log(f"[SKIP] {filename} — wrong rename pattern: {e}\n")
+                    continue
+                new_base = safe_filename(new_base)
+                if not new_base:
+                    log(f"[SKIP] {filename} — result file name is empty\n")
+                    continue
+                new_name = new_base + ext
+            else:
+                new_name = filename
+        
         # Перед изменением файловой системы — ещё одна проверка
         if stopped():
             log("\n[STOPPED] Stop at user's request.\n")
             return
-
-        # Имя
-        if do_rename:
-            groups = match.groups()
-            try:
-                new_base = name_tpl.format(*groups, name=base)
-            except (IndexError, KeyError) as e:
-                log(f"[SKIP] {filename} — wrong rename pattern: {e}\n")
-                continue
-            new_base = safe_filename(new_base)
-            if not new_base:
-                log(f"[SKIP] {filename} — result file name is empty\n")
-                continue
-            new_name = new_base + ext
-        else:
-            new_name = filename
-
-        # Куда класть
+        
+        # Переносим и или переименовываем
         if do_move:
             sub = "" if subfolder in ("", "@") else subfolder
             target_dir = os.path.join(dest_folder, sub) if sub else dest_folder
@@ -291,10 +356,28 @@ class App(tk.Tk):
         self.debug_var = tk.BooleanVar(value=False)
         tk.Checkbutton(self, text="OCR log (log.txt at the script folder)",
                variable=self.debug_var).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
-        
+
+        # Анализ через ИИ
+        ai_frame = tk.LabelFrame(self, text="AI analisys", padx=6, pady=6)
+        ai_frame.grid(row=5, column=0, columnspan=3, sticky="we", **pad)
+
+        self.use_ai_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(ai_frame, text="Use AI for finding out file name",
+                    variable=self.use_ai_var,
+                    command=self._toggle_ai).grid(row=0, column=0, sticky="w", padx=4)
+
+        tk.Label(ai_frame, text="AI settings file (prompts.txt):").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
+        self.ai_var = tk.StringVar(value=os.path.join(script_dir(), "prompts.txt"))
+        self.ai_entry = tk.Entry(ai_frame, textvariable=self.ai_var, width=60, state="disabled")
+        self.ai_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
+        self.ai_btn = tk.Button(ai_frame, text="View...", state="disabled",
+                                command=self.choose_ai_file)
+        self.ai_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
+        ai_frame.grid_columnconfigure(1, weight=1)
+
         # Набор правил
         rules_frame = tk.LabelFrame(self, text="Rule set", padx=6, pady=6)
-        rules_frame.grid(row=5, column=0, columnspan=3, sticky="we", **pad)
+        rules_frame.grid(row=6, column=0, columnspan=3, sticky="we", **pad)
 
         self.use_rules_var = tk.BooleanVar(value=False)
         tk.Checkbutton(rules_frame, text="Use rule set",
@@ -314,7 +397,7 @@ class App(tk.Tk):
 
         # Действия
         actions = tk.LabelFrame(self, text="Actions", padx=6, pady=6)
-        actions.grid(row=6, column=0, columnspan=3, sticky="we", **pad)
+        actions.grid(row=7, column=0, columnspan=3, sticky="we", **pad)
 
         self.rename_var = tk.BooleanVar(value=True)
         tk.Checkbutton(actions, text="Rename",
@@ -339,7 +422,7 @@ class App(tk.Tk):
 
         # Контейнер для кнопок
         btn_frame = tk.Frame(self)
-        btn_frame.grid(row=7, column=0, columnspan=3, sticky="we", **pad)
+        btn_frame.grid(row=8, column=0, columnspan=3, sticky="we", **pad)
 
         self.run_btn = tk.Button(btn_frame, text="Start", command=self.start, height=2)
         self.run_btn.pack(side="left", fill="x", expand=True, padx=(0, 4))
@@ -356,7 +439,7 @@ class App(tk.Tk):
         self.log_widget.grid(row=9, column=0, columnspan=3, sticky="nsew", **pad)
 
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(9, weight=1)
+        self.grid_rowconfigure(10, weight=1)
 
     def _toggle_rules(self):
         use = self.use_rules_var.get()
@@ -365,7 +448,7 @@ class App(tk.Tk):
         self.rules_entry.configure(state=state_rules)
         self.rules_btn.configure(state=state_rules)
         # Блокируем ручные шаблоны, если используется набор правил
-        state_manual = "disabled" if use else "normal"
+        state_manual = "disabled" if (use or self.use_ai_var.get()) else "normal"
         self.search_entry.configure(state=state_manual)
         self.name_entry.configure(state=state_manual)
 
@@ -373,6 +456,20 @@ class App(tk.Tk):
         state = "normal" if self.move_var.get() else "disabled"
         self.dest_entry.configure(state=state)
         self.dest_btn.configure(state=state)
+
+    def _toggle_ai(self):
+        use = self.use_ai_var.get()
+        state = "normal" if use else "disabled"
+        self.ai_entry.configure(state=state)
+        self.ai_btn.configure(state=state)
+        # При включении ИИ можно визуально блокировать ручные шаблоны и правила
+        if use:
+            self.search_entry.configure(state="disabled")
+            self.name_entry.configure(state="disabled")
+            # и чекбокс набора правил, если хотите — опционально
+        else:
+            # вернуть в зависимости от use_rules
+            self._toggle_rules()  # если такой метод есть
 
     def choose_folder(self):
         folder = filedialog.askdirectory(title="Source PDF files folder")
@@ -392,6 +489,14 @@ class App(tk.Tk):
         if path:
             self.rules_var.set(path)
 
+    def choose_ai_file(self):
+        path = filedialog.askopenfilename(
+            title="Файл prompts.txt",
+            filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")],
+        )
+        if path:
+            self.ai_var.set(path)
+
     def log(self, msg):
         self.log_widget.configure(state="normal")
         self.log_widget.insert("end", msg)
@@ -407,6 +512,19 @@ class App(tk.Tk):
         dest = self.dest_var.get().strip()
         use_rules = self.use_rules_var.get()
         rules_path = self.rules_var.get().strip()
+        use_ai = self.use_ai_var.get()
+        ai_path = self.ai_var.get().strip()
+
+        # Если используется ИИ
+        if use_ai:
+            if not ai_path or not os.path.isfile(ai_path):
+                messagebox.showerror("Error", "Choose existing prompts.txt.")
+                return
+            ai_cfg = load_ai_config(ai_path, self.log)
+            if ai_cfg is None:
+                return
+        else:
+            ai_cfg = None
 
         if not folder or not os.path.isdir(folder):
             messagebox.showerror("Error", "Source PDF folder must exist.")
@@ -449,7 +567,8 @@ class App(tk.Tk):
                 process_folder(folder, search, name_tpl,
                            do_rename, do_move, dest, self.log,
                            use_rules=use_rules, rules_path=rules_path,
-                           stop_event=self.stop_event, debug_log=debug_log)
+                           stop_event=self.stop_event, debug_log=debug_log, 
+                           use_ai=use_ai, ai_cfg=ai_cfg)
             finally:
                 # закрываем лог
                 if debug_log is not None:
@@ -471,6 +590,10 @@ class App(tk.Tk):
         self.stop_event.set()
         self.stop_btn.configure(state="disabled")
         self.log("\n[ЗАПРОС] Stopping… wait until current operation stops.\n")
+
+
+
+
 
 
 if __name__ == "__main__":
