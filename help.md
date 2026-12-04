@@ -19,4 +19,4 @@ Run / Stop         Start processing / stop safely after the current step.
 Debug log          Writes log.txt next to the script: file name + extracted
                    text, overwritten on each run.
 OCR                If a PDF has no text layer, Tesseract OCR is used
-                   (requires Tesseract and Poppler installed).
+                   (requires Tesseract (https://github.com/UB-Mannheim/tesseract/wiki) and Poppler (https://github.com/oschwartz10612/poppler-windows) installed).
