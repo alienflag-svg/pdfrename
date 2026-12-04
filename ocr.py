@@ -16,6 +16,7 @@ try:
     OCR_LANG = "rus+eng"
     OCR_DPI = 300
     OCR_AVAILABLE = True
+    MAX_PAGES = 1 
 except Exception:
     OCR_AVAILABLE = False
 
@@ -32,7 +33,8 @@ def extract_text(pdf_path, stop_event=None):
     if fitz is not None:
         try:
             doc = fitz.open(pdf_path)
-            parts = [page.get_text("text") for page in doc]
+            limit = len(doc) if MAX_PAGES is None else min(MAX_PAGES, len(doc))
+            parts = [doc[i].get_text("text") for i in range(limit)]
             doc.close()
             text = "\n".join(parts)
             if text.strip():
@@ -45,10 +47,12 @@ def extract_text(pdf_path, stop_event=None):
         return None
 
     try:
-        pages = convert_from_path(
-            pdf_path, dpi=OCR_DPI,
-            poppler_path=POPPLER_PATH if POPPLER_PATH else None,
-        )
+        kwargs = dict(dpi=OCR_DPI, poppler_path=POPPLER_PATH if POPPLER_PATH else None)
+        if MAX_PAGES is not None:
+            kwargs["first_page"] = 1
+            kwargs["last_page"] = MAX_PAGES
+
+        pages = convert_from_path(pdf_path,**kwargs)
     except Exception:
         return None
 
