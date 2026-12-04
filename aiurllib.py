@@ -1,7 +1,7 @@
 """Работа с ИИ-моделью через OpenAI-совместимый HTTP API, без сторонних библиотек.
 
 Внешний интерфейс:
-    load_config(path, log) -> dict | None
+    load_config(section, base_dir, log) -> dict | None
     generate_name(text, cfg, log) -> str | None
 """
 
@@ -11,46 +11,40 @@ import urllib.request
 import urllib.error
 
 
-def load_config(path, log):
-    """Читает aisettings (key=value). Возвращает dict или None.
 
-    Обязательные поля: server, api_key, model.
-    Должен быть задан хотя бы один из: prompt, prompt_file.
-    Если задан prompt_file — prompt игнорируется.
+def load_config(section, base_dir, log):
+    """Принимает секцию [AI] (dict-подобный объект configparser) и каталог
+    для разрешения относительных путей.
+
+    Валидация значений — здесь. Возвращает dict с ключами
+    server, api_key, model, prompt или None при ошибке.
     """
-    cfg = {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.rstrip("\n").rstrip("\r")
-                if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
-                    continue
-                key, _, val = line.partition("=")
-                key = key.strip()
-                val = val.strip()
-                # Повторяющиеся prompt= дописываются (для многострочного промпта)
-                if key == "prompt" and key in cfg:
-                    cfg[key] += "\n" + val
-                else:
-                    cfg[key] = val
-    except OSError as e:
-        log(f"[ИИ] Не удалось прочитать aisettings: {e}\n")
-        return None
+    # configparser: section.get(key, fallback)
+    def get(key, default=""):
+        try:
+            return (section.get(key, default) or "").strip()
+        except Exception:
+            return default
+
+    cfg = {
+        "server": get("server"),
+        "api_key": get("api_key"),
+        "model": get("model"),
+        "prompt": get("prompt"),
+        "prompt_file": get("prompt_file"),
+    }
 
     required = ("server", "api_key", "model")
-    missing = [k for k in required if not cfg.get(k)]
+    missing = [k for k in required if not cfg[k]]
     if missing:
-        log(f"[ИИ] В aisettings отсутствуют поля: {', '.join(missing)}\n")
+        log(f"[ИИ] В секции [AI] отсутствуют поля: {', '.join(missing)}\n")
         return None
 
     # prompt / prompt_file: файл имеет приоритет
-    prompt_file = cfg.get("prompt_file", "").strip()
-    prompt_text = cfg.get("prompt", "").strip()
-
-    if prompt_file:
-        p = prompt_file
+    if cfg["prompt_file"]:
+        p = cfg["prompt_file"]
         if not os.path.isabs(p):
-            p = os.path.join(os.path.dirname(os.path.abspath(path)), p)
+            p = os.path.join(base_dir, p)
         try:
             with open(p, "r", encoding="utf-8") as pf:
                 cfg["prompt"] = pf.read().strip()
@@ -60,10 +54,10 @@ def load_config(path, log):
         if not cfg["prompt"]:
             log(f"[ИИ] prompt_file '{p}' пуст\n")
             return None
-    elif prompt_text:
-        cfg["prompt"] = prompt_text
+    elif cfg["prompt"]:
+        pass  # уже в cfg["prompt"]
     else:
-        log("[ИИ] В aisettings должен быть задан prompt или prompt_file\n")
+        log("[ИИ] В секции [AI] должен быть задан prompt или prompt_file\n")
         return None
 
     return cfg
@@ -88,7 +82,12 @@ def generate_name(text, cfg, log):
             {"role": "system", "content": cfg["prompt"]},
             {"role": "user", "content": text[:12000]},
         ],
-        "temperature": 0.2,
+        "temperature": cfg.get("temperature", 0.1),
+        "timeout": cfg.get("timeout",600),
+        "max_tokens": cfg.get("max_tokens",256),
+        "chat_template_kwargs": {
+            "enable_thinking": cfg.get("enable_thinking",False)
+        }
     }
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 

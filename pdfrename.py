@@ -3,12 +3,32 @@ import re
 import sys
 import shutil
 import threading
+import configparser
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 
 import ocr
-import aiurllib as ai
-#import aiopenai as ai
+#на выбор два "движка" для коннекта с ai - c openai и простой urllib
+#import aiurllib as ai
+import aiopenai as ai
+
+
+def load_settings(path, log):
+    """Читает settings.ini. Возвращает ConfigParser или None."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        # preserve case ключей (server, api_key — не критично, но удобно)
+        parser.optionxform = str
+        with open(path, "r", encoding="utf-8") as f:
+            parser.read_file(f)
+        return parser
+    except OSError as e:
+        log(f"[НАСТРОЙКИ] Не удалось прочитать {path}: {e}\n")
+        return None
+    except configparser.Error as e:
+        log(f"[НАСТРОЙКИ] Ошибка в {path}: {e}\n")
+        return None
+    
 
 def script_dir():
     if getattr(sys, "frozen", False):
@@ -137,7 +157,17 @@ def process_folder(folder, search_pattern, name_template,
             if not ai_name:
                 log(f"[ПРОПУСК] {filename} — ИИ не вернул имя\n")
                 continue
-            new_name = safe_filename(ai_name) + ext
+            # Шаблон из поля имени: {name} и {ai}
+            try:
+                new_base = name_template.format(name=base, ai=ai_name)
+            except (IndexError, KeyError, ValueError) as e:
+                log(f"[ПРОПУСК] {filename} — ошибка в шаблоне имени: {e}\n")
+                continue
+            new_base = safe_filename(new_base)
+            if not new_base:
+                log(f"[ПРОПУСК] {filename} — пустое имя после подстановки\n")
+                continue
+            new_name = new_base + ext
         else:
             matched = None
             for regex, name_tpl, sub in rules:
@@ -238,12 +268,17 @@ class App(tk.Tk):
         self.name_var = tk.StringVar(value="Счет_{0}")
         self.name_entry = tk.Entry(self, textvariable=self.name_var, width=70)
         self.name_entry.grid(row=row, column=1, sticky="we", **pad)
+        self._saved_name_template = None # сохраняем значение при переключении
+        row += 1
+
+        tk.Label(self, 
+                 text="{0},{1}… — группы regex; {name} — исходное имя; {ai} — имя от ИИ (режим ИИ).",fg="gray",
+                 ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
         row += 1
 
         # Набор правил
         rules_frame = tk.LabelFrame(self, text="Набор правил", padx=6, pady=6)
         rules_frame.grid(row=row, column=0, columnspan=3, sticky="we", **pad); row += 1
-
         self.use_rules_var = tk.BooleanVar(value=False)
         tk.Checkbutton(rules_frame, text="Использовать набор правил",
                        variable=self.use_rules_var,
@@ -258,6 +293,8 @@ class App(tk.Tk):
         self.rules_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
         rules_frame.grid_columnconfigure(1, weight=1)
 
+
+
         # ИИ
         ai_frame = tk.LabelFrame(self, text="Анализ через ИИ", padx=6, pady=6)
         ai_frame.grid(row=row, column=0, columnspan=3, sticky="we", **pad); row += 1
@@ -267,13 +304,13 @@ class App(tk.Tk):
                        variable=self.use_ai_var,
                        command=self._toggle_ai).grid(row=0, column=0, sticky="w", padx=4)
 
-        tk.Label(ai_frame, text="Файл aisettings.txt:").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
-        self.ai_var = tk.StringVar(value=os.path.join(script_dir(), "aisettings.txt"))
-        self.ai_entry = tk.Entry(ai_frame, textvariable=self.ai_var, width=60, state="disabled")
-        self.ai_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
-        self.ai_btn = tk.Button(ai_frame, text="Обзор…", state="disabled",
-                                command=self.choose_ai_file)
-        self.ai_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
+        #tk.Label(ai_frame, text="Файл aisettings.txt:").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
+        #self.ai_var = tk.StringVar(value=os.path.join(script_dir(), "aisettings.txt"))
+        #self.ai_entry = tk.Entry(ai_frame, textvariable=self.ai_var, width=60, state="disabled")
+        #self.ai_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
+        #self.ai_btn = tk.Button(ai_frame, text="Обзор…", state="disabled",
+        #                        command=self.choose_ai_file)
+        #self.ai_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
         ai_frame.grid_columnconfigure(1, weight=1)
 
         # Действия
@@ -298,9 +335,24 @@ class App(tk.Tk):
         self.dest_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
         actions.grid_columnconfigure(1, weight=1)
 
+        # Настройки:
+        settings = tk.LabelFrame(self, text="Настройки", padx=6, pady=6)
+        settings.grid(row=row, column=0, columnspan=3, sticky="we", **pad); row += 1
+
+        # Файл настроек:
+        tk.Label(settings, text="Файл настроек (settings.ini):").grid(
+            row=0, column=0, sticky="w", padx=4, pady=(6, 0))
+        self.settings_var = tk.StringVar(value=os.path.join(script_dir(), "settings.ini"))
+        self.settings_entry = tk.Entry(settings, textvariable=self.settings_var, width=60, state="normal")
+        self.settings_entry.grid(row=0, column=1, sticky="we", padx=4, pady=(6, 0))
+        self.settings_btn = tk.Button(settings, text="Обзор…", state="normal",
+                                    command=self.choose_settings)
+        self.settings_btn.grid(row=0, column=2, padx=4, pady=(6, 0)); 
+
+        # Отладочный лог вкл/откл:
         self.debug_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(self, text="Отладочный лог (log.txt рядом со скриптом)",
-                       variable=self.debug_var).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+        tk.Checkbutton(settings, text="Отладочный лог (log.txt рядом со скриптом)",
+                       variable=self.debug_var).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
         row += 1
 
         # Кнопки
@@ -325,23 +377,34 @@ class App(tk.Tk):
     # --- переключатели ---
     def _toggle_rules(self):
         use = self.use_rules_var.get()
-        st = "normal" if use else "disabled"
-        self.rules_entry.configure(state=st)
-        self.rules_btn.configure(state=st)
         if not self.use_ai_var.get():
             manual = "disabled" if use else "normal"
             self.search_entry.configure(state=manual)
-            self.name_entry.configure(state=manual)
+            self.name_entry.configure(state=manual) 
+            st = "normal" if use else "disabled"       
+            self.rules_entry.configure(state=st)
+            self.rules_btn.configure(state=st)
 
     def _toggle_ai(self):
         use = self.use_ai_var.get()
-        st = "normal" if use else "disabled"
-        self.ai_entry.configure(state=st)
-        self.ai_btn.configure(state=st)
         if use:
+            # Запоминаем текущий шаблон (только если ещё не запоминали)
+            if self._saved_name_template is None:
+                self._saved_name_template = self.name_var.get()
             self.search_entry.configure(state="disabled")
-            self.name_entry.configure(state="disabled")
+            # Подставляем {ai} и оставляем поле активным
+            self.name_var.set("{ai}")
+            self.name_entry.configure(state="normal")
+            self.rules_entry.configure(state="disabled")
+            self.rules_btn.configure(state="disabled")
         else:
+            # Возвращаем прежний шаблон
+            if self._saved_name_template is not None:
+                self.name_var.set(self._saved_name_template)
+                self._saved_name_template = None
+            if self.use_rules_var.get():
+                self.rules_entry.configure(state="normal")
+                self.rules_btn.configure(state="normal")
             manual = "disabled" if self.use_rules_var.get() else "normal"
             self.search_entry.configure(state=manual)
             self.name_entry.configure(state=manual)
@@ -369,12 +432,19 @@ class App(tk.Tk):
         if p:
             self.rules_var.set(p)
 
-    def choose_ai_file(self):
+    # def choose_ai_file(self):
+    #     p = filedialog.askopenfilename(
+    #         title="Файл aisettings.txt",
+    #         filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")])
+    #     if p:
+    #         self.ai_var.set(p)
+
+    def choose_settings(self):
         p = filedialog.askopenfilename(
-            title="Файл aisettings.txt",
-            filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")])
+            title="Файл настроек",
+            filetypes=[("INI", "*.ini"), ("Все файлы", "*.*")])
         if p:
-            self.ai_var.set(p)
+            self.settings_var.set(p)
 
     # --- лог ---
     def log(self, msg):
@@ -402,24 +472,39 @@ class App(tk.Tk):
         use_rules = self.use_rules_var.get()
         rules_path = self.rules_var.get().strip()
         use_ai = self.use_ai_var.get()
-        ai_path = self.ai_var.get().strip()
         search = self.search_var.get()
         name_tpl = self.name_var.get().strip()
+        settings_path = self.settings_var.get().strip()
 
+        # --- settings.ini читается ВСЕГДА, до остальных проверок ---
+        if not settings_path or not os.path.isfile(settings_path):
+            messagebox.showerror("Ошибка", "Файл settings.ini не найден. Укажите существующий файл.")
+            return
+        parser = load_settings(settings_path, self.log)
+        if parser is None:
+            messagebox.showerror("Ошибка", "Не удалось прочитать settings.ini (см. лог).")
+            return
+        
+        # Общие проверки
         if not folder or not os.path.isdir(folder):
             messagebox.showerror("Ошибка", "Выберите существующую папку с PDF.")
             return
         if not do_rename and not do_move:
             messagebox.showerror("Ошибка", "Выберите хотя бы одно действие.")
             return
-
+        
+        # ---  Валидация секции [AI] только если ИИ включён ---
         ai_cfg = None
         if use_ai:
-            if not ai_path or not os.path.isfile(ai_path):
-                messagebox.showerror("Ошибка", "Выберите существующий файл с настройками AI.")
+            if not parser.has_section("AI"):
+                messagebox.showerror("Ошибка", "В settings.ini нет секции [AI].")
                 return
-            ai_cfg = ai.load_config(ai_path, self.log)
+            base_dir = os.path.dirname(os.path.abspath(settings_path))
+            ai_cfg = ai.load_config(parser["AI"], base_dir, self.log)
             if ai_cfg is None:
+                return
+            if not name_tpl:
+                messagebox.showerror("Ошибка", "Задайте шаблон имени (например, {ai} или {ai}_{name}).")
                 return
         elif use_rules:
             if not rules_path or not os.path.isfile(rules_path):
