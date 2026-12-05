@@ -93,7 +93,9 @@ def load_rules(path, log):
 def process_folder(folder, search_pattern, name_template,
                    do_rename, do_move, dest_folder, log,
                    use_rules=False, rules_path=None, stop_event=None,
-                   debug_log=None, use_ai=False, ai_cfg=None):
+                   debug_log=None,dry_run=False, 
+                   use_ai=False, ai_cfg=None):
+    
     def stopped():
         return stop_event is not None and stop_event.is_set()
 
@@ -198,9 +200,16 @@ def process_folder(folder, search_pattern, name_template,
             log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
             return
 
-        # временный байпас: реально не переименовываем, только выводим--------
-        log(f"[OK] {filename} -> {new_name}\n")
-        continue
+        
+        # === Пробный прогон: только показываем результат ===
+        if dry_run:
+            if do_move:
+                sub = "" if subfolder in ("", "@") else subfolder
+                target_dir = os.path.join(dest_folder, sub) if sub else dest_folder
+                log(f"[ПРОБА] {filename} -> {os.path.join(target_dir, new_name)}\n")
+            else:
+                log(f"[ПРОБА] {filename} -> {new_name}\n")
+            continue
         #--------------------------------------------------------------
 
 
@@ -287,12 +296,19 @@ class App(tk.Tk):
         tk.Label(rules_frame, text="Файл правил:").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
         self.rules_var = tk.StringVar(value=os.path.join(script_dir(), "matches.txt"))
         self.rules_entry = tk.Entry(rules_frame, textvariable=self.rules_var, width=60, state="disabled")
-        self.rules_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
+        self.rules_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0), columnspan=2)
         self.rules_btn = tk.Button(rules_frame, text="Обзор…", state="disabled",
                                    command=self.choose_rules)
-        self.rules_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
-        rules_frame.grid_columnconfigure(1, weight=1)
-
+        self.rules_btn.grid(row=1, column=3, padx=4, pady=(6, 0),sticky="e")
+        
+        rules_frame.grid_columnconfigure(2, weight=1)
+        # tk.Label(settings, text="Файл настроек (settings.ini):").grid(row=0, column=0, padx=4, sticky="w")
+        # self.settings_var = tk.StringVar(value=os.path.join(script_dir(), "settings.ini"))
+        # self.settings_entry = tk.Entry(settings, textvariable=self.settings_var, width=60, state="normal")
+        # self.settings_entry.grid(row=0, column=1, padx=4, sticky="we", columnspan=2)
+        # self.settings_btn = tk.Button(settings, text="Обзор…", state="normal",
+        #                             command=self.choose_settings)
+        # self.settings_btn.grid(row=0, column=3, padx=4, pady=(6, 0),sticky="e")
 
 
         # ИИ
@@ -303,14 +319,6 @@ class App(tk.Tk):
         tk.Checkbutton(ai_frame, text="Использовать ИИ для имени файла",
                        variable=self.use_ai_var,
                        command=self._toggle_ai).grid(row=0, column=0, sticky="w", padx=4)
-
-        #tk.Label(ai_frame, text="Файл aisettings.txt:").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
-        #self.ai_var = tk.StringVar(value=os.path.join(script_dir(), "aisettings.txt"))
-        #self.ai_entry = tk.Entry(ai_frame, textvariable=self.ai_var, width=60, state="disabled")
-        #self.ai_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
-        #self.ai_btn = tk.Button(ai_frame, text="Обзор…", state="disabled",
-        #                        command=self.choose_ai_file)
-        #self.ai_btn.grid(row=1, column=2, padx=4, pady=(6, 0))
         ai_frame.grid_columnconfigure(1, weight=1)
 
         # Действия
@@ -328,7 +336,7 @@ class App(tk.Tk):
 
         tk.Label(actions, text="Папка назначения:").grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
         self.dest_var = tk.StringVar()
-        self.dest_entry = tk.Entry(actions, textvariable=self.dest_var, width=60, state="disabled")
+        self.dest_entry = tk.Entry(actions, textvariable=self.dest_var, width=70, state="disabled")
         self.dest_entry.grid(row=1, column=1, sticky="we", padx=4, pady=(6, 0))
         self.dest_btn = tk.Button(actions, text="Обзор…", state="disabled",
                                   command=self.choose_dest)
@@ -340,19 +348,24 @@ class App(tk.Tk):
         settings.grid(row=row, column=0, columnspan=3, sticky="we", **pad); row += 1
 
         # Файл настроек:
-        tk.Label(settings, text="Файл настроек (settings.ini):").grid(
-            row=0, column=0, sticky="w", padx=4, pady=(6, 0))
+        tk.Label(settings, text="Файл настроек (settings.ini):").grid(row=0, column=0, padx=4, sticky="w")
         self.settings_var = tk.StringVar(value=os.path.join(script_dir(), "settings.ini"))
         self.settings_entry = tk.Entry(settings, textvariable=self.settings_var, width=60, state="normal")
-        self.settings_entry.grid(row=0, column=1, sticky="we", padx=4, pady=(6, 0))
+        self.settings_entry.grid(row=0, column=1, padx=4, sticky="we", columnspan=2)
         self.settings_btn = tk.Button(settings, text="Обзор…", state="normal",
                                     command=self.choose_settings)
-        self.settings_btn.grid(row=0, column=2, padx=4, pady=(6, 0)); 
+        self.settings_btn.grid(row=0, column=3, padx=4, pady=(6, 0),sticky="e")
 
         # Отладочный лог вкл/откл:
         self.debug_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(settings, text="Отладочный лог (log.txt рядом со скриптом)",
+        tk.Checkbutton(settings, text="Лог результатов OCR (log.txt рядом со скриптом)",
                        variable=self.debug_var).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
+
+        # Пробный прогон
+        self.dry_run_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(settings, text="Пробный прогон (без переименования и переноса)",
+                    variable=self.dry_run_var).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
+        settings.grid_columnconfigure(2, weight=4)
         row += 1
 
         # Кнопки
@@ -475,6 +488,7 @@ class App(tk.Tk):
         search = self.search_var.get()
         name_tpl = self.name_var.get().strip()
         settings_path = self.settings_var.get().strip()
+        dry_run = self.dry_run_var.get()
 
         # --- settings.ini читается ВСЕГДА, до остальных проверок ---
         if not settings_path or not os.path.isfile(settings_path):
@@ -540,8 +554,10 @@ class App(tk.Tk):
                 process_folder(folder, search, name_tpl,
                                do_rename, do_move, dest, self.log,
                                use_rules=use_rules, rules_path=rules_path,
-                               stop_event=self.stop_event, debug_log=debug_log,
-                               use_ai=use_ai, ai_cfg=ai_cfg)
+                               stop_event=self.stop_event, 
+                               debug_log=debug_log,
+                               use_ai=use_ai, ai_cfg=ai_cfg,
+                               dry_run=dry_run)
             finally:
                 if debug_log is not None:
                     try:
