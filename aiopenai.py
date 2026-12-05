@@ -105,8 +105,7 @@ def generate_name(text, cfg, log):
                 "chat_template_kwargs": {
                     "enable_thinking": cfg.get("enable_thinking",False)
                 }
-            }
-            
+            }   
         )
 
         raw = response.choices[0].message.content or ""
@@ -114,9 +113,10 @@ def generate_name(text, cfg, log):
         if name.lower().endswith(".pdf"):
             name = name[:-4]
         return name if name else None
+    
     except Exception as e:
         log(f"[ИИ] Ошибка запроса: {e}\n")
-        # Попробуйте вывести более подробную информацию (если она есть)
+        # Пробуем вывести более подробную информацию (если она есть)
         if hasattr(e, 'response') and e.response is not None:
             try:
                 log(f"[ИИ] Детали ответа: {e.response.text}\n")

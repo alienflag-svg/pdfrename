@@ -75,7 +75,9 @@ def _build_url(server):
 
 def generate_name(text, cfg, log):
     """Отправляет текст в модель, возвращает имя файла без расширения или None."""
+    
     url = _build_url(cfg["server"])
+    
     payload = {
         "model": cfg["model"],
         "messages": [
@@ -89,6 +91,7 @@ def generate_name(text, cfg, log):
             "enable_thinking": cfg.get("enable_thinking",False)
         }
     }
+
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     req = urllib.request.Request(
@@ -130,6 +133,8 @@ def generate_name(text, cfg, log):
         return None
 
     name = content.strip().strip('"').strip("'").strip()
+
     if name.lower().endswith(".pdf"):
         name = name[:-4]
+        
     return name if name else None

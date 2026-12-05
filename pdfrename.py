@@ -99,6 +99,13 @@ def process_folder(folder, search_pattern, name_template,
     def stopped():
         return stop_event is not None and stop_event.is_set()
 
+    def is_stopped():
+        stopped = stop_event is not None and stop_event.is_set()
+        if stopped:
+            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+        return stopped
+
+
     # Подготовка правил (только если не ИИ-режим)
     if use_ai:
         rules = []
@@ -127,8 +134,8 @@ def process_folder(folder, search_pattern, name_template,
         + "=" * 60 + "\n")
 
     for filename in files:
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+
+        if is_stopped():
             return
 
         src = os.path.join(folder, filename)
@@ -145,9 +152,9 @@ def process_folder(folder, search_pattern, name_template,
             except Exception:
                 pass
 
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+        if is_stopped():
             return
+
         if text is None:
             log(f"[ПРОПУСК] {filename} — текст не получен\n")
             continue
@@ -196,9 +203,7 @@ def process_folder(folder, search_pattern, name_template,
             else:
                 new_name = filename
 
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
-            return
+        
 
         
         # === Пробный прогон: только показываем результат ===
@@ -211,7 +216,9 @@ def process_folder(folder, search_pattern, name_template,
                 log(f"[ПРОБА] {filename} -> {new_name}\n")
             continue
         #--------------------------------------------------------------
-
+        
+        if is_stopped():
+            return
 
 
         if do_move:
@@ -302,13 +309,7 @@ class App(tk.Tk):
         self.rules_btn.grid(row=1, column=3, padx=4, pady=(6, 0),sticky="e")
         
         rules_frame.grid_columnconfigure(2, weight=1)
-        # tk.Label(settings, text="Файл настроек (settings.ini):").grid(row=0, column=0, padx=4, sticky="w")
-        # self.settings_var = tk.StringVar(value=os.path.join(script_dir(), "settings.ini"))
-        # self.settings_entry = tk.Entry(settings, textvariable=self.settings_var, width=60, state="normal")
-        # self.settings_entry.grid(row=0, column=1, padx=4, sticky="we", columnspan=2)
-        # self.settings_btn = tk.Button(settings, text="Обзор…", state="normal",
-        #                             command=self.choose_settings)
-        # self.settings_btn.grid(row=0, column=3, padx=4, pady=(6, 0),sticky="e")
+
 
 
         # ИИ
@@ -445,12 +446,6 @@ class App(tk.Tk):
         if p:
             self.rules_var.set(p)
 
-    # def choose_ai_file(self):
-    #     p = filedialog.askopenfilename(
-    #         title="Файл aisettings.txt",
-    #         filetypes=[("Текстовые файлы", "*.txt"), ("Все файлы", "*.*")])
-    #     if p:
-    #         self.ai_var.set(p)
 
     def choose_settings(self):
         p = filedialog.askopenfilename(
