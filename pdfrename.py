@@ -7,10 +7,13 @@ import configparser
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 
-import ocr
+#на выбор два "движка" OCR и извлечения текста
+import ocr_oxide_class as ocr
 #на выбор два "движка" для коннекта с ai - c openai и простой urllib
 #import aiurllib as ai
 import aiopenai as ai
+
+DEFAULT_AI_TEMPLATE = '{name} - {ai}'
 
 
 def load_settings(path, log):
@@ -126,128 +129,136 @@ def process_folder(folder, search_pattern, name_template,
         + (", режим ИИ" if use_ai else "") + "\n"
         + "=" * 60 + "\n")
 
-    for filename in files:
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
-            return
+    # Создаем экземляр экстрактора, 1 на перебор
+    extractor = ocr.OcrExtractor(log=log)   
+    # В классе работающем с pdf_oxide, проверяется, создан ли OcrEngine
+    if not extractor.available:
+        log("[OCR] Движок недоступен — файлы без текстового слоя будут пропущены.\n")
 
-        src = os.path.join(folder, filename)
-        base, ext = os.path.splitext(filename)
+    
+    try:
+        for filename in files:
+            if stopped():
+                log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+                return
 
-        text = ocr.extract_text(src, stop_event=stop_event)
+            src = os.path.join(folder, filename)
+            base, ext = os.path.splitext(filename)
 
-        if debug_log is not None:
-            try:
-                debug_log.write(f"{filename}:\n")
-                debug_log.write(text if text else "[текст не получен]")
-                debug_log.write("\n\n")
-                debug_log.flush()
-            except Exception:
-                pass
+            # text = ocr.extract_text(src, stop_event=stop_event)
+            text = extractor.extract_text(src, stop_event=stop_event) 
 
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
-            return
-        if text is None:
-            log(f"[ПРОПУСК] {filename} — текст не получен\n")
-            continue
-
-        subfolder = ""
-
-        if use_ai:
-            ai_name = ai.generate_name(text, ai_cfg, log)
-            if not ai_name:
-                log(f"[ПРОПУСК] {filename} — ИИ не вернул имя\n")
-                continue
-            # Шаблон из поля имени: {name} и {ai}
-            try:
-                new_base = name_template.format(name=base, ai=ai_name)
-            except (IndexError, KeyError, ValueError) as e:
-                log(f"[ПРОПУСК] {filename} — ошибка в шаблоне имени: {e}\n")
-                continue
-            new_base = safe_filename(new_base)
-            if not new_base:
-                log(f"[ПРОПУСК] {filename} — пустое имя после подстановки\n")
-                continue
-            new_name = new_base + ext
-        else:
-            matched = None
-            for regex, name_tpl, sub in rules:
-                m = regex.search(text)
-                if m:
-                    matched = (m, name_tpl, sub)
-                    break
-            if not matched:
-                log(f"[ПРОПУСК] {filename} — ни одно правило не совпало\n")
-                continue
-            match, name_tpl, subfolder = matched
-            if do_rename:
-                groups = match.groups()
+            if debug_log is not None:
                 try:
-                    new_base = name_tpl.format(*groups, name=base)
-                except (IndexError, KeyError) as e:
+                    debug_log.write(f"{filename}:\n")
+                    debug_log.write(text if text else "[текст не получен]")
+                    debug_log.write("\n\n")
+                    debug_log.flush()
+                except Exception:
+                    pass
+
+            if stopped():
+                log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+                return
+            if text is None:
+                log(f"[ПРОПУСК] {filename} — текст не получен\n")
+                continue
+
+            subfolder = ""
+
+            if use_ai:
+                ai_name = ai.generate_name(text, ai_cfg, log)
+                if not ai_name:
+                    log(f"[ПРОПУСК] {filename} — ИИ не вернул имя\n")
+                    continue
+                # Шаблон из поля имени: {name} и {ai}
+                try:
+                    new_base = name_template.format(name=base, ai=ai_name)
+                except (IndexError, KeyError, ValueError) as e:
                     log(f"[ПРОПУСК] {filename} — ошибка в шаблоне имени: {e}\n")
                     continue
                 new_base = safe_filename(new_base)
                 if not new_base:
-                    log(f"[ПРОПУСК] {filename} — пустое имя\n")
+                    log(f"[ПРОПУСК] {filename} — пустое имя после подстановки\n")
                     continue
                 new_name = new_base + ext
             else:
-                new_name = filename
+                matched = None
+                for regex, name_tpl, sub in rules:
+                    m = regex.search(text)
+                    if m:
+                        matched = (m, name_tpl, sub)
+                        break
+                if not matched:
+                    log(f"[ПРОПУСК] {filename} — ни одно правило не совпало\n")
+                    continue
+                match, name_tpl, subfolder = matched
+                if do_rename:
+                    groups = match.groups()
+                    try:
+                        new_base = name_tpl.format(*groups, name=base)
+                    except (IndexError, KeyError) as e:
+                        log(f"[ПРОПУСК] {filename} — ошибка в шаблоне имени: {e}\n")
+                        continue
+                    new_base = safe_filename(new_base)
+                    if not new_base:
+                        log(f"[ПРОПУСК] {filename} — пустое имя\n")
+                        continue
+                    new_name = new_base + ext
+                else:
+                    new_name = filename
 
-        if stopped():
-            log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
-            return
+            if stopped():
+                log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
+                return
 
-        
-        # === Пробный прогон: только показываем результат ===
-        if dry_run:
+            # === Пробный прогон: только показываем результат ===
+            if dry_run:
+                if do_move:
+                    sub = "" if subfolder in ("", "@") else subfolder
+                    target_dir = os.path.join(dest_folder, sub) if sub else dest_folder
+                    log(f"[ПРОБА] {filename} -> {os.path.join(target_dir, new_name)}\n")
+                else:
+                    log(f"[ПРОБА] {filename} -> {new_name}\n")
+                continue
+            #--------------------------------------------------------------
+
             if do_move:
                 sub = "" if subfolder in ("", "@") else subfolder
                 target_dir = os.path.join(dest_folder, sub) if sub else dest_folder
-                log(f"[ПРОБА] {filename} -> {os.path.join(target_dir, new_name)}\n")
+                try:
+                    os.makedirs(target_dir, exist_ok=True)
+                except OSError as e:
+                    log(f"[ОШИБКА] {filename}: не создать папку {target_dir}: {e}\n")
+                    continue
+                dst = os.path.join(target_dir, new_name)
+                if os.path.abspath(dst) == os.path.abspath(src):
+                    log(f"[БЕЗ ИЗМЕНЕНИЙ] {filename}\n")
+                    continue
+                if os.path.exists(dst):
+                    dst = unique_path(dst)
+                try:
+                    shutil.move(src, dst)
+                    log(f"[OK] {filename} -> {os.path.relpath(dst, dest_folder)}\n")
+                except OSError as e:
+                    log(f"[ОШИБКА] {filename}: {e}\n")
             else:
-                log(f"[ПРОБА] {filename} -> {new_name}\n")
-            continue
-        #--------------------------------------------------------------
+                dst = os.path.join(folder, new_name)
+                if os.path.abspath(dst) == os.path.abspath(src):
+                    log(f"[БЕЗ ИЗМЕНЕНИЙ] {filename}\n")
+                    continue
+                if os.path.exists(dst):
+                    log(f"[ПРОПУСК] {filename} — файл '{new_name}' уже существует\n")
+                    continue
+                try:
+                    os.rename(src, dst)
+                    log(f"[OK] {filename} -> {new_name}\n")
+                except OSError as e:
+                    log(f"[ОШИБКА] {filename}: {e}\n")
 
-
-
-        if do_move:
-            sub = "" if subfolder in ("", "@") else subfolder
-            target_dir = os.path.join(dest_folder, sub) if sub else dest_folder
-            try:
-                os.makedirs(target_dir, exist_ok=True)
-            except OSError as e:
-                log(f"[ОШИБКА] {filename}: не создать папку {target_dir}: {e}\n")
-                continue
-            dst = os.path.join(target_dir, new_name)
-            if os.path.abspath(dst) == os.path.abspath(src):
-                log(f"[БЕЗ ИЗМЕНЕНИЙ] {filename}\n")
-                continue
-            if os.path.exists(dst):
-                dst = unique_path(dst)
-            try:
-                shutil.move(src, dst)
-                log(f"[OK] {filename} -> {os.path.relpath(dst, dest_folder)}\n")
-            except OSError as e:
-                log(f"[ОШИБКА] {filename}: {e}\n")
-        else:
-            dst = os.path.join(folder, new_name)
-            if os.path.abspath(dst) == os.path.abspath(src):
-                log(f"[БЕЗ ИЗМЕНЕНИЙ] {filename}\n")
-                continue
-            if os.path.exists(dst):
-                log(f"[ПРОПУСК] {filename} — файл '{new_name}' уже существует\n")
-                continue
-            try:
-                os.rename(src, dst)
-                log(f"[OK] {filename} -> {new_name}\n")
-            except OSError as e:
-                log(f"[ОШИБКА] {filename}: {e}\n")
-
-    log("=" * 60 + "\nГотово.\n")
+        log("=" * 60 + "\nГотово.\n")
+    finally:
+        extractor.close() # Освобождаем движок
 
 
 class App(tk.Tk):
@@ -406,7 +417,7 @@ class App(tk.Tk):
                 self._saved_name_template = self.name_var.get()
             self.search_entry.configure(state="disabled")
             # Подставляем {ai} и оставляем поле активным
-            self.name_var.set("{ai}")
+            self.name_var.set(DEFAULT_AI_TEMPLATE)
             self.name_entry.configure(state="normal")
             self.rules_entry.configure(state="disabled")
             self.rules_btn.configure(state="disabled")
@@ -461,8 +472,9 @@ class App(tk.Tk):
 
     # --- лог ---
     def log(self, msg):
+        from datetime import datetime
         self.log_widget.configure(state="normal")
-        self.log_widget.insert("end", msg)
+        self.log_widget.insert("end", datetime.now().strftime("%H:%M:%S")+" "+ msg)
         self.log_widget.see("end")
         self.log_widget.configure(state="disabled")
 
