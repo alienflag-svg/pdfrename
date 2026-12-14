@@ -8,12 +8,14 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 
 #на выбор два "движка" OCR и извлечения текста
-import ocr_oxide_class as ocr
+import ocr as ocr
 #на выбор два "движка" для коннекта с ai - c openai и простой urllib
 #import aiurllib as ai
 import aiopenai as ai
 
 DEFAULT_AI_TEMPLATE = '{name} - {ai}'
+DEFAULT_PATTERN = r'(\S*)'
+DEFAULT_TEMPLATE = '{name} - {0}'
 
 
 def load_settings(path, log):
@@ -31,7 +33,9 @@ def load_settings(path, log):
     except configparser.Error as e:
         log(f"[НАСТРОЙКИ] Ошибка в {path}: {e}\n")
         return None
-    
+
+
+
 
 def script_dir():
     if getattr(sys, "frozen", False):
@@ -43,7 +47,8 @@ def open_debug_log():
     path = os.path.join(script_dir(), "log.txt")
     try:
         return open(path, "w", encoding="utf-8")
-    except OSError:
+    except OSError as e:
+        raise
         return None
 
 
@@ -93,14 +98,35 @@ def load_rules(path, log):
     return rules
 
 
-def process_folder(folder, search_pattern, name_template,
+def process_folder(folder, settings_path, search_pattern, name_template,
                    do_rename, do_move, dest_folder, log,
                    use_rules=False, rules_path=None, stop_event=None,
-                   debug_log=None,dry_run=False, 
-                   use_ai=False, ai_cfg=None):
+                   debug_log=None, dry_run=True, 
+                   use_ai=False,
+                   ):
     
     def stopped():
         return stop_event is not None and stop_event.is_set()
+
+    parser = load_settings(settings_path, log)
+    if parser is None:
+        return
+
+    # Проверяем --- AI ---
+    if use_ai:
+        if not parser.has_section("AI"):
+            log("[НАСТРОЙКИ] В settings.ini нет секции [AI]\n")
+            return
+        base_dir = os.path.dirname(os.path.abspath(settings_path))
+        ai_cfg = ai.load_config(parser["AI"], base_dir, log)
+        if ai_cfg is None:
+            return
+
+    # --- OCR ---
+    ocr_section = parser["OCR"] if parser.has_section("OCR") else None
+    extractor = ocr.OcrExtractor(ocr_section, log=log)
+    if not extractor.available:
+        log("[OCR] Движок недоступен — файлы без текстового слоя будут пропущены\n")
 
     # Подготовка правил (только если не ИИ-режим)
     if use_ai:
@@ -123,17 +149,11 @@ def process_folder(folder, search_pattern, name_template,
         log("В папке нет PDF-файлов.\n")
         return
 
-    log(f"Найдено PDF: {len(files)}\n"
-        f"Действия: переименовать={do_rename}, перенести={do_move}"
+    log(f"Найдено PDF: {len(files)}\n")
+    log(f"Действия: переименовать={do_rename}, перенести={do_move}"
         + (f" -> {dest_folder}" if do_move else "")
-        + (", режим ИИ" if use_ai else "") + "\n"
-        + "=" * 60 + "\n")
-
-    # Создаем экземляр экстрактора, 1 на перебор
-    extractor = ocr.OcrExtractor(log=log)   
-    # В классе работающем с pdf_oxide, проверяется, создан ли OcrEngine
-    if not extractor.available:
-        log("[OCR] Движок недоступен — файлы без текстового слоя будут пропущены.\n")
+        + (", режим ИИ" if use_ai else "") + "\n")
+    log("=" * 60 + "\n")
 
     
     try:
@@ -146,28 +166,32 @@ def process_folder(folder, search_pattern, name_template,
             base, ext = os.path.splitext(filename)
 
             # text = ocr.extract_text(src, stop_event=stop_event)
-            text = extractor.extract_text(src, stop_event=stop_event) 
+            pages = extractor.extract_text(src, stop_event=stop_event)
+
+            
+            full_text = "\n".join(pages) if pages is not None else None
 
             if debug_log is not None:
                 try:
                     debug_log.write(f"{filename}:\n")
-                    debug_log.write(text if text else "[текст не получен]")
+                    debug_log.write(full_text if pages is not None else "[текст не получен]")
                     debug_log.write("\n\n")
                     debug_log.flush()
-                except Exception:
+                except Exception as e:
+                    log("\n[ДЕБАГ ЛОГ] Ошибка записи в лог: {e}\n")
                     pass
 
             if stopped():
                 log("\n[ПРЕРВАНО] Остановка по запросу пользователя.\n")
                 return
-            if text is None:
+            if pages is None:
                 log(f"[ПРОПУСК] {filename} — текст не получен\n")
                 continue
 
             subfolder = ""
 
             if use_ai:
-                ai_name = ai.generate_name(text, ai_cfg, log)
+                ai_name = ai.generate_name(full_text, ai_cfg, log)
                 if not ai_name:
                     log(f"[ПРОПУСК] {filename} — ИИ не вернул имя\n")
                     continue
@@ -185,7 +209,7 @@ def process_folder(folder, search_pattern, name_template,
             else:
                 matched = None
                 for regex, name_tpl, sub in rules:
-                    m = regex.search(text)
+                    m = regex.search(full_text)
                     if m:
                         matched = (m, name_tpl, sub)
                         break
@@ -257,6 +281,8 @@ def process_folder(folder, search_pattern, name_template,
                     log(f"[ОШИБКА] {filename}: {e}\n")
 
         log("=" * 60 + "\nГотово.\n")
+    except Exception as e:
+        raise
     finally:
         extractor.close() # Освобождаем движок
 
@@ -279,13 +305,13 @@ class App(tk.Tk):
         row += 1
 
         tk.Label(self, text="Шаблон поиска (regex):").grid(row=row, column=0, sticky="w", **pad)
-        self.search_var = tk.StringVar(value=r"Счет\s*№\s*(\d+)")
+        self.search_var = tk.StringVar(value=DEFAULT_PATTERN)
         self.search_entry = tk.Entry(self, textvariable=self.search_var, width=70)
         self.search_entry.grid(row=row, column=1, sticky="we", **pad)
         row += 1
 
         tk.Label(self, text="Шаблон имени:").grid(row=row, column=0, sticky="w", **pad)
-        self.name_var = tk.StringVar(value="Счет_{0}")
+        self.name_var = tk.StringVar(value=DEFAULT_TEMPLATE)
         self.name_entry = tk.Entry(self, textvariable=self.name_var, width=70)
         self.name_entry.grid(row=row, column=1, sticky="we", **pad)
         self._saved_name_template = None # сохраняем значение при переключении
@@ -366,6 +392,7 @@ class App(tk.Tk):
         self.settings_btn = tk.Button(settings, text="Обзор…", state="normal",
                                     command=self.choose_settings)
         self.settings_btn.grid(row=0, column=3, padx=4, pady=(6, 0),sticky="e")
+        tk.Button(settings, text="✎", command=self.open_settings_file, width=2).grid(row=0, column=4, padx=4, pady=(6, 0),sticky="e")
 
         # Отладочный лог вкл/откл:
         self.debug_var = tk.BooleanVar(value=False)
@@ -373,7 +400,7 @@ class App(tk.Tk):
                        variable=self.debug_var).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
 
         # Пробный прогон
-        self.dry_run_var = tk.BooleanVar(value=False)
+        self.dry_run_var = tk.BooleanVar(value=True)
         tk.Checkbutton(settings, text="Пробный прогон (без переименования и переноса)",
                     variable=self.dry_run_var).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
         settings.grid_columnconfigure(2, weight=4)
@@ -470,6 +497,18 @@ class App(tk.Tk):
         if p:
             self.settings_var.set(p)
 
+    def open_settings_file(self):
+        path = self.settings_var.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showwarning("Файл не найден", "Сначала выберите options.ini")
+            return
+        if os.name == "nt":
+            os.startfile(path)
+        else:
+            import subprocess
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.run([opener, path], check=False)
+
     # --- лог ---
     def log(self, msg):
         from datetime import datetime
@@ -525,10 +564,10 @@ class App(tk.Tk):
             if not parser.has_section("AI"):
                 messagebox.showerror("Ошибка", "В settings.ini нет секции [AI].")
                 return
-            base_dir = os.path.dirname(os.path.abspath(settings_path))
-            ai_cfg = ai.load_config(parser["AI"], base_dir, self.log)
-            if ai_cfg is None:
-                return
+            # base_dir = os.path.dirname(os.path.abspath(settings_path))
+            # # ai_cfg = ai.load_config(parser["AI"], base_dir, self.log)
+            # # if ai_cfg is None:
+            # #     return
             if not name_tpl:
                 messagebox.showerror("Ошибка", "Задайте шаблон имени (например, {ai} или {ai}_{name}).")
                 return
@@ -559,17 +598,29 @@ class App(tk.Tk):
         self.log_widget.delete("1.0", "end")
         self.log_widget.configure(state="disabled")
 
-        debug_log = open_debug_log() if self.debug_var.get() else None
+        debug_log = None
+        if self.debug_var.get():
+            try:
+                debug_log = open_debug_log()
+            except Exception as err:
+                self.log(f"[ДЕБАГ ЛОГ] Ошибка при открытии лог файла: {err}")
+                debug_log = None
+
+          
 
         def worker():
             try:
-                process_folder(folder, search, name_tpl,
-                               do_rename, do_move, dest, self.log,
+                process_folder(folder, settings_path, 
+                               search, name_tpl,
+                               do_rename, do_move, dest, 
+                               self.log,
                                use_rules=use_rules, rules_path=rules_path,
                                stop_event=self.stop_event, 
                                debug_log=debug_log,
-                               use_ai=use_ai, ai_cfg=ai_cfg,
+                               use_ai=use_ai,
                                dry_run=dry_run)
+            except Exception as e:
+                self.log(f"[ПРОЦЕСС] Ошибка в главном цикле: {e}\n")
             finally:
                 if debug_log is not None:
                     try:
@@ -577,6 +628,7 @@ class App(tk.Tk):
                     except Exception:
                         pass
                 self.after(0, self._reset_buttons)
+                self.log(f"Завершено")
 
         threading.Thread(target=worker, daemon=True).start()
 
